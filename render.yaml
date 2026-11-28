@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: alfred-claude-link
+    runtime: node
+    plan: free
+    buildCommand: ""
+    startCommand: node server.mjs
+    envVars:
+      - key: RELAY_SECRET
+        sync: false
