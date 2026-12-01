@@ -37,6 +37,12 @@
     box-shadow:0 0 70px 12px rgba(60,220,130,.5), inset 0 0 34px rgba(255,255,255,.25);
     animation:breathe .9s ease-in-out infinite;
   }
+  /* audio is ready but the phone needs one tap to let it play */
+  body[data-state="tap"] #orb {
+    background:radial-gradient(circle at 35% 32%, #ffffff 0%, #b9f5d0 36%, #3fbf78 70%, #0b5a30 100%);
+    box-shadow:0 0 80px 16px rgba(120,255,170,.55), inset 0 0 34px rgba(255,255,255,.3);
+    animation:breathe .6s ease-in-out infinite;
+  }
   body[data-state="error"] #orb {
     background:radial-gradient(circle at 35% 32%, #ffd9d2 0%, #ec7a5e 36%, #b83a1d 70%, #5c1a0a 100%);
     box-shadow:0 0 60px 8px rgba(255,110,80,.45), inset 0 0 34px rgba(255,255,255,.2);
@@ -75,16 +81,109 @@
     <button id="sendBtn">Send</button>
   </div>
 <script>
+/*
+  v2 (Claude, 2026-12-02) — iPhone playback fix.
+  Root cause: play() ran after an async fetch, outside the tap gesture. iOS rejects it
+  (NotAllowedError); the old catch() silently skipped every part, so nothing was heard.
+  Fixes:
+   1. Both audio elements are UNLOCKED inside the first tap (silent clip played in the gesture),
+      and the same elements are reused for all later playback.
+   2. Replies play from Blob URLs, not large base64 data: URIs.
+   3. If iOS still blocks playback, the orb turns bright green ("tap") and ONE tap plays it.
+      Never a silent skip again.
+   4. Mic is released before speaking (iOS routes audio badly while recognition holds the mic).
+   5. Fail out loud: timeouts / errors are spoken with the phone's built-in voice.
+   6. A short cue sound confirms "I heard you" the moment a turn is sent.
+   7. Stale replies (session ended while thinking) are dropped.
+*/
 (function(){
   "use strict";
   var ENDPOINT = "https://alfred-claude-link.onrender.com/mcp/999a5b6dd12e44eb97d2022b2496e0be";
+  var TURN_TIMEOUT_MS = 120000;
   var body = document.body, statusEl = document.getElementById("status");
   var ring1 = document.getElementById("ring1"), ring2 = document.getElementById("ring2");
-  var session = false;          // live-conversation mode on/off
+  var session = false;
   var recog = null, recogLive = false;
-  var audio = new Audio();
-  var playQueue = [], playing = false;
+  var playQueue = [], playing = false, needTap = false, currentUrl = null, partErrors = 0, partsTotal = 0;
+  var turnId = 0;
 
+  /* ---------- audio elements ---------- */
+  function mkAudio(){
+    var a = new Audio();
+    a.setAttribute("playsinline", "");
+    a.setAttribute("webkit-playsinline", "");
+    a.preload = "auto";
+    return a;
+  }
+  var audio = mkAudio();      // Alfred's voice
+  var cueAudio = mkAudio();   // the "I heard you" cue
+  var unlocked = false;
+
+  // Build tiny WAV clips in code (no files, no network): silence for unlocking, a soft tone for the cue.
+  function makeWav(freq, ms, vol){
+    var sr = 22050, n = Math.round(sr * ms / 1000);
+    var buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+    function str(o, s){ for (var i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); }
+    str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, "data"); v.setUint32(40, n * 2, true);
+    for (var i = 0; i < n; i++){
+      var env = Math.min(1, i / (sr * 0.01), (n - i) / (sr * 0.02));
+      var s = freq ? Math.sin(2 * Math.PI * freq * i / sr) * vol * env : 0;
+      v.setInt16(44 + i * 2, Math.round(s * 32767), true);
+    }
+    return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+  }
+  var SILENT_URL = makeWav(0, 80, 0);
+  var CUE_URL = makeWav(880, 120, 0.22);
+
+  function setAudioMode(mode){
+    // Safari 16.4+: "playback" keeps speech audible and on the loudspeaker; "auto" lets the mic work.
+    try { if (navigator.audioSession) navigator.audioSession.type = mode; } catch(e){}
+  }
+
+  // Must be called synchronously inside a tap/click handler.
+  function unlock(){
+    [audio, cueAudio].forEach(function(a){
+      try {
+        a.src = SILENT_URL;
+        var p = a.play();
+        if (p && p.then) p.then(function(){ unlocked = true; }).catch(function(){});
+        else unlocked = true;
+      } catch(e){}
+    });
+    try {
+      if (window.speechSynthesis){
+        var u = new SpeechSynthesisUtterance(" ");
+        u.volume = 0;
+        window.speechSynthesis.speak(u);
+      }
+    } catch(e){}
+  }
+
+  function playCue(){
+    try { cueAudio.src = CUE_URL; var p = cueAudio.play(); if (p && p.catch) p.catch(function(){}); } catch(e){}
+  }
+
+  // Fallback voice for errors: the phone's own speech engine.
+  function sayLocal(text, then){
+    try {
+      if (window.speechSynthesis){
+        setAudioMode("playback");
+        var u = new SpeechSynthesisUtterance(text);
+        u.lang = "en-US"; u.rate = 1.0;
+        u.onend = function(){ if (then) then(); };
+        u.onerror = function(){ if (then) then(); };
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(u);
+        return;
+      }
+    } catch(e){}
+    if (then) setTimeout(then, 600);
+  }
+
+  /* ---------- ui ---------- */
   function setState(s, msg){
     body.setAttribute("data-state", s);
     if (msg) statusEl.textContent = msg;
@@ -96,13 +195,15 @@
   function keepAwake(){
     try { if (navigator.wakeLock) navigator.wakeLock.request("screen").catch(function(){}); } catch(e){}
   }
+  function idle(){ setState("idle", "Tap the orb and talk — I keep listening"); }
 
   /* ---------- listening ---------- */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   function startListening(){
     if (!session) return;
     if (!SR){ setState("error", "This browser can't listen — type below, I'll still answer out loud."); session = false; return; }
-    if (recogLive) return;
+    if (recogLive || playing || needTap) return;
+    setAudioMode("auto");
     recog = new SR();
     recog.lang = "en-US";
     recog.interimResults = false;
@@ -120,7 +221,7 @@
         session = false;
         setState("error", "Microphone is blocked — allow it for this site, then tap again.");
       } else if (session){
-        setTimeout(function(){ if (session && !playing) startListening(); }, 350);
+        setTimeout(function(){ if (session && body.getAttribute("data-state") === "listening") startListening(); }, 350);
       }
     };
     recog.onend = function(){
@@ -135,63 +236,131 @@
   function stopRecog(){ try { if (recog) recog.abort(); } catch(e){} recogLive = false; }
 
   /* ---------- speaking ---------- */
-  function playNext(){
-    if (!playQueue.length){
-      playing = false;
-      if (session) startListening();
-      else setState("idle", "Tap the orb and talk — I keep listening");
+  function b64ToUrl(b64){
+    var bin = atob(b64), len = bin.length, bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
+  }
+  function releaseCurrent(){
+    if (currentUrl){ try { URL.revokeObjectURL(currentUrl); } catch(e){} currentUrl = null; }
+  }
+  function finishSpeaking(){
+    playing = false;
+    releaseCurrent();
+    if (partsTotal > 0 && partErrors >= partsTotal){
+      partsTotal = 0;
+      setState("error", "I couldn't play my answer — say it again.");
+      sayLocal("Sorry, my answer didn't play. Say that again.", function(){ if (session) startListening(); else idle(); });
       return;
     }
-    playing = true;
-    setState("speaking", "Speaking… tap the orb to interrupt");
-    var b64 = playQueue.shift();
-    audio.src = "data:audio/mpeg;base64," + b64;
-    var p = audio.play();
-    if (p && p.catch) p.catch(function(){ playNext(); });
+    partsTotal = 0;
+    if (session) startListening(); else idle();
   }
-  audio.onended = function(){ setTimeout(playNext, 90); };
-  audio.onerror = function(){ playNext(); };
+  function playNext(){
+    releaseCurrent();
+    if (!playQueue.length){ finishSpeaking(); return; }
+    playing = true;
+    setAudioMode("playback");
+    setState("speaking", "Speaking… tap the orb to interrupt");
+    var url = playQueue.shift();
+    currentUrl = url;
+    audio.src = url;
+    var p = audio.play();
+    if (p && p.catch) p.catch(function(err){
+      if (err && err.name === "NotAllowedError"){
+        // iOS still wants a gesture: keep the audio, ask for one tap. Never skip silently.
+        currentUrl = null;
+        playQueue.unshift(url);
+        playing = false;
+        needTap = true;
+        setState("tap", "Alfred answered — tap the orb to hear it");
+      } else {
+        partErrors++;
+        playNext();
+      }
+    });
+  }
+  audio.onended = function(){ if (currentUrl) setTimeout(playNext, 60); };
+  audio.onerror = function(){ if (currentUrl){ partErrors++; setTimeout(playNext, 60); } };
+
+  function startSpeaking(parts){
+    stopRecog();
+    // Give iOS a moment to release the microphone before playback starts.
+    setTimeout(function(){
+      try { playQueue = parts.map(b64ToUrl); } catch(e){ playQueue = []; }
+      partsTotal = playQueue.length; partErrors = 0;
+      if (!playQueue.length){ partsTotal = 1; partErrors = 1; finishSpeaking(); return; }
+      playNext();
+    }, 250);
+  }
   function stopSpeaking(){
+    playQueue.forEach(function(u){ try { URL.revokeObjectURL(u); } catch(e){} });
     playQueue = [];
-    try { audio.pause(); audio.currentTime = 0; } catch(e){}
+    needTap = false;
+    try { audio.pause(); } catch(e){}
+    releaseCurrent();
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch(e){}
     playing = false;
   }
 
   /* ---------- the turn ---------- */
   function send(text){
+    var myTurn = ++turnId;
     setState("thinking", "Thinking…");
+    playCue();
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function(){ if (ctrl) ctrl.abort(); }, TURN_TIMEOUT_MS);
     fetch(ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: text })
-    }).then(function(r){ return r.json(); }).then(function(data){
+      body: JSON.stringify({ text: text }),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function(r){
+      if (!r.ok) throw new Error("http " + r.status);
+      return r.json();
+    }).then(function(data){
+      clearTimeout(timer);
+      if (myTurn !== turnId) return;          // the conversation moved on; drop the stale reply
       var parts = (data && data.audio_parts && data.audio_parts.length) ? data.audio_parts
                 : (data && data.audio_b64 ? [data.audio_b64] : []);
-      if (parts.length){ playQueue = parts.slice(); playNext(); }
-      else if (session){ startListening(); }
-      else setState("idle", "Tap the orb and talk — I keep listening");
-    }).catch(function(){
-      if (session){ setState("listening", "That didn't reach me — say it again."); startListening(); }
-      else setState("error", "Couldn't reach Alfred — tap to try again.");
+      if (parts.length) startSpeaking(parts);
+      else {
+        setState("error", "I had no voice for that — say it again.");
+        sayLocal("I lost my voice on that one. Say it again.", function(){ if (session) startListening(); else idle(); });
+      }
+    }).catch(function(err){
+      clearTimeout(timer);
+      if (myTurn !== turnId) return;
+      var timedOut = err && err.name === "AbortError";
+      setState("error", timedOut ? "That took too long — say it again." : "I lost the connection — say it again.");
+      sayLocal(timedOut ? "That took too long. Say it again." : "I lost the connection. Say that again.",
+               function(){ if (session) startListening(); else idle(); });
     });
   }
 
   /* ---------- orb ---------- */
   document.getElementById("orbWrap").addEventListener("click", function(){
+    unlock();                                   // every tap re-arms audio (cheap, and iOS-safe)
     var s = body.getAttribute("data-state");
-    if (playing || s === "speaking"){          // barge-in
+    if (needTap){                               // play the reply that was waiting for a gesture
+      needTap = false;
+      playNext();
+      return;
+    }
+    if (playing || s === "speaking"){           // barge-in
       stopSpeaking();
       session = true;
       startListening();
       return;
     }
-    if (session){                              // end the conversation
+    if (session){                               // end the conversation
       session = false;
+      turnId++;
       stopRecog(); stopSpeaking();
-      setState("idle", "Tap the orb and talk — I keep listening");
+      idle();
       return;
     }
-    session = true;                            // begin
+    session = true;                             // begin
     keepAwake();
     startListening();
   });
@@ -201,6 +370,7 @@
   function sendTyped(){
     var t = typeBox.value.trim();
     if (!t) return;
+    unlock();
     typeBox.value = "";
     stopRecog(); stopSpeaking();
     send(t);
