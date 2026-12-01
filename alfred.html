@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>Alfred</title>
+<style>
+  :root{
+    color-scheme: dark;
+    --bg:#040608;
+    --bg2:#070b0f;
+    --panel:#0b1116;
+    --line:#1c2a33;
+    --text:#e8f1f4;
+    --muted:#8aa0ab;
+    --faint:#5b717d;
+    --blue:#38bdf8;
+    --blue-deep:#0369a1;
+    --amber:#fbbf24;
+    --green:#34d399;
+    --red:#f87171;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;
+    background:
+      radial-gradient(900px 500px at 50% -10%, rgba(56,189,248,.10), transparent 60%),
+      radial-gradient(700px 400px at 50% 110%, rgba(52,211,153,.05), transparent 60%),
+      var(--bg);
+    color:var(--text);
+    font-family: ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display:flex; flex-direction:column; min-height:100dvh;
+    overflow-x:hidden;
+  }
+  button, input{font:inherit}
+  button, [role="button"], input:not([type="checkbox"]){min-height:44px}
+
+  .top{
+    text-align:center; padding:28px 20px 4px;
+  }
+  .title{
+    font-size: clamp(28px, 6vw, 42px);
+    letter-spacing:.42em; text-indent:.42em;
+    font-weight:300; margin:0; color:#f2f8fa;
+  }
+  .subtitle{
+    margin:8px 0 0; color:var(--muted); font-size:13px; letter-spacing:.14em; text-transform:uppercase;
+  }
+  .live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);vertical-align:2px;margin-right:7px;box-shadow:0 0 10px var(--green)}
+
+  .stage{
+    flex:1 1 auto; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:18px 20px 8px;
+  }
+  /* Orb */
+  .orb-wrap{position:relative; width:236px; height:236px; display:grid; place-items:center}
+  .ring{position:absolute; inset:0; border-radius:50%; border:1px solid rgba(56,189,248,.18); pointer-events:none}
+  .ring.r2{inset:18px; border-color:rgba(56,189,248,.12)}
+  .ring.r3{inset:38px; border-style:dashed; border-color:rgba(255,255,255,.07)}
+  .orb{
+    position:relative; width:148px; height:148px; border-radius:50%; border:1px solid rgba(255,255,255,.14);
+    cursor:pointer; padding:0; -webkit-tap-highlight-color:transparent;
+    background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.28), transparent 42%), radial-gradient(circle at 50% 55%, #7dd3fc 0%, #0284c7 48%, #082f49 100%);
+    box-shadow: 0 0 0 10px rgba(56,189,248,.06), 0 0 60px 18px rgba(56,189,248,.45), 0 0 120px 30px rgba(2,132,199,.25), inset 0 0 40px rgba(255,255,255,.12);
+    transition: background .35s, box-shadow .35s, transform .15s;
+  }
+  .orb:active{transform:scale(.97)}
+  .orb:focus-visible{outline:2px solid #fff; outline-offset:6px}
+  .orb-core{position:absolute; inset:34px; border-radius:50%; background:radial-gradient(circle, rgba(255,255,255,.85), rgba(186,230,253,.35) 55%, transparent 72%); opacity:.85}
+  .orb[data-state="listening"]{
+    background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.30), transparent 42%), radial-gradient(circle at 50% 55%, #fde68a 0%, #d97706 52%, #451a03 100%);
+    box-shadow: 0 0 0 10px rgba(251,191,36,.07), 0 0 60px 18px rgba(251,191,36,.5), 0 0 120px 30px rgba(217,119,6,.28), inset 0 0 40px rgba(255,255,255,.14);
+    animation:pulse 1.15s ease-in-out infinite;
+  }
+  .orb[data-state="thinking"]{
+    background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.22), transparent 42%), radial-gradient(circle at 50% 55%, #bae6fd 0%, #0369a1 55%, #0c1a26 100%);
+    box-shadow: 0 0 0 10px rgba(56,189,248,.05), 0 0 46px 12px rgba(56,189,248,.32), inset 0 0 40px rgba(255,255,255,.10);
+    animation:breathe 1.6s ease-in-out infinite;
+  }
+  .orb[data-state="speaking"]{
+    background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.30), transparent 42%), radial-gradient(circle at 50% 55%, #a7f3d0 0%, #059669 52%, #022c22 100%);
+    box-shadow: 0 0 0 10px rgba(52,211,153,.07), 0 0 60px 18px rgba(52,211,153,.48), 0 0 120px 30px rgba(5,150,105,.26), inset 0 0 40px rgba(255,255,255,.14);
+    animation:pulse 1s ease-in-out infinite;
+  }
+  .orb[data-state="error"]{
+    background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.2), transparent 42%), radial-gradient(circle at 50% 55%, #fca5a5 0%, #b91c1c 55%, #2a0a0a 100%);
+    box-shadow: 0 0 50px 14px rgba(248,113,113,.35);
+  }
+  @keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.055)}}
+  @keyframes breathe{0%,100%{transform:scale(1); opacity:1}50%{transform:scale(.985); opacity:.88}}
+  @media (prefers-reduced-motion: reduce){
+    .orb[data-state="listening"], .orb[data-state="speaking"], .orb[data-state="thinking"]{animation:none}
+  }
+
+  .status{margin:18px 0 0; font-size:17px; font-weight:600; letter-spacing:.02em; min-height:24px; text-align:center}
+  .hint{margin:6px 0 0; color:var(--muted); font-size:14px; text-align:center; max-width:420px; line-height:1.5; min-height:21px}
+
+  .controls{
+    display:flex; flex-wrap:wrap; gap:10px; justify-content:center; align-items:center; margin-top:16px;
+  }
+  .toggle{
+    display:inline-flex; align-items:center; gap:10px;
+    background:var(--panel); border:1px solid var(--line); color:var(--text);
+    border-radius:999px; padding:8px 14px 8px 10px; cursor:pointer; min-height:44px;
+  }
+  .toggle .track{width:40px;height:22px;border-radius:999px;background:#22333d;position:relative;flex:0 0 auto;transition:background .2s}
+  .toggle .knob{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#cbd5e1;transition:left .2s, background .2s}
+  .toggle[aria-pressed="true"] .track{background:var(--blue-deep)}
+  .toggle[aria-pressed="true"] .knob{left:21px;background:#fff}
+  .toggle .tlabel{font-size:14px; font-weight:600}
+  .toggle .tsub{font-size:12px;color:var(--muted);font-weight:400}
+  .ghost-btn{
+    background:transparent; border:1px solid var(--line); color:var(--muted);
+    border-radius:999px; padding:8px 16px; cursor:pointer; font-size:14px; font-weight:600;
+  }
+  .ghost-btn:hover{color:var(--text); border-color:#2e4452}
+
+  .ghost-btn[hidden]{display:none}
+  .stage .sr-warning{margin-top:18px}
+
+  .composer{
+    width:min(720px,100%); margin:0 auto; padding:10px 18px calc(16px + env(safe-area-inset-bottom));
+  }
+  .composer-row{display:flex; gap:8px}
+  .composer input{
+    flex:1 1 auto; min-width:0; background:var(--panel); border:1px solid var(--line); color:var(--text);
+    border-radius:12px; padding:12px 14px; font-size:16px;
+  }
+  .composer input::placeholder{color:var(--faint)}
+  .composer input:focus{outline:2px solid rgba(56,189,248,.5); outline-offset:1px}
+  .send{
+    flex:0 0 auto; background:#0284c7; border:1px solid #0284c7; color:#fff; font-weight:700;
+    border-radius:12px; padding:12px 20px; cursor:pointer;
+  }
+  .send:disabled{opacity:.5; cursor:default}
+  .composer-note{margin:8px 2px 0; font-size:12px; color:var(--faint); line-height:1.5; text-align:center}
+  .sr-warning{
+    display:none; margin:0 auto 10px; max-width:680px; background:#171106; border:1px solid #453208; color:#fde68a;
+    border-radius:12px; padding:10px 14px; font-size:14px; line-height:1.5; text-align:center;
+  }
+  .sr-warning.show{display:block}
+
+  @media (max-width:520px){
+    .orb-wrap{width:204px;height:204px}
+    .orb{width:128px;height:128px}
+    .title{letter-spacing:.32em; text-indent:.32em}
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <h1 class="title">A L F R E D</h1>
+  <p class="subtitle"><span class="live-dot" aria-hidden="true"></span>Live voice &middot; Browser</p>
+</header>
+
+<section class="stage" aria-label="Voice control">
+  <div class="orb-wrap">
+    <div class="ring"></div><div class="ring r2"></div><div class="ring r3"></div>
+    <button class="orb" id="orb" data-state="idle" aria-label="Tap to talk to Alfred">
+      <span class="orb-core" aria-hidden="true"></span>
+    </button>
+  </div>
+  <p class="status" id="status" role="status" aria-live="polite">Ready</p>
+  <p class="hint" id="hint">Tap the orb and speak. Alfred hears you and answers out loud.</p>
+
+  <div class="controls">
+    <button class="toggle" id="keepGoing" aria-pressed="false" type="button">
+      <span class="track" aria-hidden="true"><span class="knob"></span></span>
+      <span><span class="tlabel">Keep conversation going</span><br><span class="tsub">Listen again after each reply</span></span>
+    </button>
+    <button class="ghost-btn" id="stopBtn" type="button">Stop</button>
+    <button class="ghost-btn" id="replayBtn" type="button" hidden>Hear it again</button>
+  </div>
+  <div class="sr-warning" id="srWarning">Voice recognition isn&rsquo;t available in this browser, so the orb can&rsquo;t listen here. Type below instead &mdash; Alfred will still answer aloud.</div>
+</section>
+
+<footer class="composer">
+  <form class="composer-row" id="composerForm">
+    <input id="textInput" type="text" placeholder="Type to Alfred instead&hellip;" autocomplete="off" enterkeyhint="send" aria-label="Type a message to Alfred" />
+    <button class="send" id="sendBtn" type="submit">Send</button>
+  </form>
+  <p class="composer-note">Works best in Chrome. Allow microphone access when asked. Your voice is turned into text in the browser, sent to Alfred, and his reply is spoken back here.</p>
+</footer>
+
+<audio id="player" preload="auto" style="display:none"></audio>
+
+<script>
+(function(){
+  "use strict";
+  var ENDPOINT = "https://alfred-claude-link.onrender.com/mcp/999a5b6dd12e44eb97d2022b2496e0be";
+
+  var orb = document.getElementById("orb");
+  var statusEl = document.getElementById("status");
+  var hintEl = document.getElementById("hint");
+  var keepBtn = document.getElementById("keepGoing");
+  var stopBtn = document.getElementById("stopBtn");
+  var replayBtn = document.getElementById("replayBtn");
+  var form = document.getElementById("composerForm");
+  var input = document.getElementById("textInput");
+  var sendBtn = document.getElementById("sendBtn");
+  var player = document.getElementById("player");
+  var srWarning = document.getElementById("srWarning");
+
+  var state = "idle"; // idle | listening | thinking | speaking
+  var keepGoing = false;
+  var recognition = null;
+  var currentAudioUrl = null;
+  var lastAudioB64 = null;
+  var busy = false;
+
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  var srAvailable = !!SR;
+  if (!srAvailable) {
+    srWarning.classList.add("show");
+    hintEl.textContent = "Type below and press Send. Alfred will still answer aloud.";
+  }
+
+  function setState(next, statusText, hintText){
+    state = next;
+    orb.setAttribute("data-state", next === "idle" ? "idle" : next);
+    if (next === "error") orb.setAttribute("data-state","error");
+    if (statusText != null) statusEl.textContent = statusText;
+    if (hintText != null) hintEl.textContent = hintText;
+    sendBtn.disabled = (next === "thinking");
+  }
+  function toIdle(statusText){
+    setState("idle", statusText || "Ready",
+      srAvailable ? "Tap the orb and speak. Alfred hears you and answers out loud."
+                  : "Type below and press Send. Alfred will still answer aloud.");
+  }
+
+  /* Voice only: nothing said or answered is ever written to the page.
+     Problems surface only as a short status/hint, never as transcript text. */
+  function showError(message){
+    setState("error", "Something went wrong", message);
+    setTimeout(function(){ if (state === "error") toIdle(); }, 3400);
+  }
+  function refreshReplay(){
+    replayBtn.hidden = !lastAudioB64;
+  }
+
+  /* ---------- Speech recognition ---------- */
+  function startListening(){
+    if (!srAvailable) {
+      input.focus();
+      return;
+    }
+    if (state === "listening") { stopListening(); return; }
+    if (busy) return;
+    try {
+      recognition = new SR();
+    } catch(e) {
+      showError("Voice recognition could not start in this browser. Type below instead.");
+      return;
+    }
+    recognition.lang = "en-US";
+    recognition.interimResults = false;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+
+    var gotResult = false;
+    recognition.onresult = function(ev){
+      var transcript = "";
+      for (var i = 0; i < ev.results.length; i++) {
+        if (ev.results[i].isFinal) transcript += ev.results[i][0].transcript;
+      }
+      transcript = transcript.trim();
+      if (transcript) { gotResult = true; sendToAlfred(transcript); }
+    };
+    recognition.onerror = function(ev){
+      if (ev.error === "aborted") return;
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        showError("Microphone access was blocked. Allow the mic for this site in Chrome, or type below — Alfred still answers aloud.");
+      } else if (ev.error === "no-speech") {
+        if (!gotResult) hintEl.textContent = "Didn't catch that — tap the orb and try again, a little closer to the mic.";
+      } else if (ev.error === "network") {
+        showError("Chrome's speech service hit a network problem. Check your connection, or type below.");
+      } else if (!gotResult) {
+        hintEl.textContent = "Listening stopped (" + ev.error + "). Tap the orb to try again.";
+      }
+      if (state === "listening") toIdle();
+    };
+    recognition.onend = function(){
+      if (state === "listening" && !gotResult) toIdle();
+    };
+    setState("listening", "Listening…", "Speak now. Tap the orb again to cancel.");
+    try { recognition.start(); } catch(e) { toIdle(); }
+  }
+  function stopListening(){
+    if (recognition) { try { recognition.abort(); } catch(e){} recognition = null; }
+    if (state === "listening") toIdle();
+  }
+
+  /* ---------- Talking to Alfred ---------- */
+  function sendToAlfred(text){
+    text = (text || "").trim();
+    if (!text || busy) return;
+    busy = true;
+    stopListening();
+    setState("thinking", "Thinking…", "Alfred is on it — one moment.");
+
+    fetch(ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text })
+    }).then(function(res){
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    }).then(function(data){
+      var reply = (data && data.reply) ? String(data.reply) : "";
+      var audioB64 = (data && data.audio_b64) ? String(data.audio_b64) : "";
+      lastAudioB64 = audioB64 || null;
+      if (!reply && !audioB64) throw new Error("Empty reply");
+      // Voice only: the reply text is never displayed — only its audio plays.
+      refreshReplay();
+      busy = false;
+      if (audioB64) {
+        playAudio(audioB64, true);
+      } else {
+        toIdle();
+        maybeContinue();
+      }
+    }).catch(function(err){
+      busy = false;
+      setState("error", "Connection problem", "Couldn't reach Alfred just now (" + err.message + "). Tap the orb or press Send to retry.");
+      setTimeout(function(){ if (state === "error") toIdle(); }, 2600);
+    });
+  }
+
+  /* ---------- Speech playback ---------- */
+  function b64ToBlobUrl(b64){
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var blob = new Blob([bytes], { type: "audio/mpeg" });
+    return URL.createObjectURL(blob);
+  }
+  function playAudio(b64, isLiveReply){
+    var url;
+    try { url = b64ToBlobUrl(b64); }
+    catch(e) {
+      // Fall back to a data URI if Blob decoding fails
+      url = "data:audio/mpeg;base64," + b64;
+    }
+    if (currentAudioUrl && currentAudioUrl.indexOf("blob:") === 0) URL.revokeObjectURL(currentAudioUrl);
+    currentAudioUrl = (url.indexOf("blob:") === 0) ? url : null;
+    player.src = url;
+    setState("speaking", "Speaking…", "Alfred is answering. Tap Stop to cut him off.");
+    var done = function(){
+      player.removeEventListener("ended", done);
+      player.removeEventListener("error", done);
+      if (state === "speaking") {
+        toIdle();
+        if (isLiveReply) maybeContinue();
+      }
+    };
+    player.addEventListener("ended", done);
+    player.addEventListener("error", done);
+    var p = player.play();
+    if (p && p.catch) p.catch(function(){
+      // Autoplay blocked (common before first interaction) — point at the replay button instead.
+      done();
+      hintEl.textContent = "Your browser blocked the voice that time. Tap “Hear it again” to play it.";
+    });
+  }
+  function maybeContinue(){
+    if (!keepGoing || !srAvailable) return;
+    setTimeout(function(){
+      if (keepGoing && state === "idle" && !busy) startListening();
+    }, 450);
+  }
+
+  /* ---------- Controls ---------- */
+  orb.addEventListener("click", function(){
+    if (state === "listening") { stopListening(); return; }
+    if (state === "speaking") { player.pause(); try{player.currentTime=0;}catch(e){} toIdle(); return; }
+    if (busy) return;
+    startListening();
+  });
+  stopBtn.addEventListener("click", function(){
+    keepBtn.setAttribute("aria-pressed","false"); keepGoing = false;
+    stopListening();
+    if (!player.paused) { player.pause(); try{player.currentTime=0;}catch(e){} }
+    busy = false;
+    toIdle();
+  });
+  keepBtn.addEventListener("click", function(){
+    keepGoing = !keepGoing;
+    keepBtn.setAttribute("aria-pressed", keepGoing ? "true" : "false");
+    hintEl.textContent = keepGoing
+      ? "Hands-free is on — after each reply, Alfred listens again automatically."
+      : "Hands-free is off. Tap the orb for each turn.";
+    if (keepGoing && state === "idle" && !busy) startListening();
+  });
+  replayBtn.addEventListener("click", function(){
+    if (lastAudioB64) playAudio(lastAudioB64, false);
+  });
+  form.addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    sendToAlfred(text);
+  });
+
+  toIdle();
+})();
+</script>
+</body>
+</html>
