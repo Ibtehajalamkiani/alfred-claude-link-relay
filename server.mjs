@@ -4,6 +4,14 @@
 // executes it against the local MCP server, and posts the response back
 // via /respond. Single process, so in-memory state is shared.
 import http from "node:http";
+import fs from "node:fs";
+
+// The Alfred voice page, served same-origin from this relay so the
+// browser needs no cross-origin permission to reach the voice door.
+let ALFRED_PAGE = "";
+try {
+  ALFRED_PAGE = fs.readFileSync(new URL("./alfred.html", import.meta.url), "utf8");
+} catch {}
 
 const SECRET = process.env.RELAY_SECRET || "";
 const queue = []; // [{id, path, body}]
@@ -45,6 +53,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/health") {
       res.writeHead(200, { "content-type": "text/plain" });
       return res.end("ok");
+    }
+    if (url.pathname === "/alfred" && req.method === "GET" && ALFRED_PAGE) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      return res.end(ALFRED_PAGE);
     }
     if (url.pathname === "/poll") {
       if (req.headers["x-relay-secret"] !== SECRET) {
