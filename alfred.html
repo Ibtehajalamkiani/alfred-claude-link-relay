@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
 <title>Alfred</title>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -37,13 +38,12 @@
     box-shadow:0 0 70px 12px rgba(60,220,130,.5), inset 0 0 34px rgba(255,255,255,.25);
     animation:breathe .9s ease-in-out infinite;
   }
-  /* audio is ready but the phone needs one tap to let it play */
   body[data-state="tap"] #orb {
     background:radial-gradient(circle at 35% 32%, #ffffff 0%, #b9f5d0 36%, #3fbf78 70%, #0b5a30 100%);
     box-shadow:0 0 80px 16px rgba(120,255,170,.55), inset 0 0 34px rgba(255,255,255,.3);
     animation:breathe .6s ease-in-out infinite;
   }
-  body[data-state="error"] #orb {
+  body[data-state="error"] #orb, body[data-state="locked"] #orb {
     background:radial-gradient(circle at 35% 32%, #ffd9d2 0%, #ec7a5e 36%, #b83a1d 70%, #5c1a0a 100%);
     box-shadow:0 0 60px 8px rgba(255,110,80,.45), inset 0 0 34px rgba(255,255,255,.2);
   }
@@ -53,59 +53,102 @@
   @keyframes ringOut { 0%{ transform:scale(.62); opacity:.8;} 100%{ transform:scale(1.25); opacity:0;} }
   #status { margin-top:6vh; font-size:17px; color:#cfe3f7; min-height:24px; text-align:center; padding:0 24px; }
   #hint { margin-top:10px; font-size:13px; color:#5f7a99; text-align:center; padding:0 24px; }
-  #typeRow {
+  .bar {
     position:fixed; left:0; right:0; bottom:0; padding:12px 14px calc(12px + env(safe-area-inset-bottom));
     display:flex; gap:8px; background:rgba(4,7,13,.85); backdrop-filter:blur(6px);
   }
-  #typeBox {
+  .bar input {
     flex:1; background:#0b1524; border:1px solid #22385a; color:#e8f0fa; border-radius:10px;
-    padding:11px 13px; font-size:16px; outline:none;
+    padding:11px 13px; font-size:16px; outline:none; -webkit-user-select:text; user-select:text;
   }
-  #sendBtn {
+  .bar button {
     background:#1d5fb8; color:#fff; border:none; border-radius:10px; padding:11px 18px; font-size:15px; font-weight:600;
   }
-  #sendBtn:active { background:#2a72d2; }
+  .bar button:active { background:#2a72d2; }
+  .hidden { display:none !important; }
 </style>
 </head>
-<body data-state="idle">
+<body data-state="locked">
   <h1>ALFRED</h1>
   <div id="orbWrap" role="button" aria-label="Talk to Alfred">
     <div class="ring" id="ring1"></div>
     <div class="ring" id="ring2"></div>
     <div id="orb"></div>
   </div>
-  <div id="status">Tap the orb and talk — I keep listening</div>
-  <div id="hint">One tap starts a live conversation. Tap again to interrupt or end.</div>
-  <div id="typeRow">
+  <div id="status">Enter your passphrase to unlock</div>
+  <div id="hint">Asked once. It stays on this phone only.</div>
+
+  <!-- passphrase bar (shown when no passphrase is stored, or after a wrong one) -->
+  <form id="keyRow" class="bar" autocomplete="off">
+    <input id="keyBox" type="password" placeholder="Passphrase" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button id="keyBtn" type="submit">Unlock</button>
+  </form>
+
+  <!-- typing fallback (shown once unlocked) -->
+  <div id="typeRow" class="bar hidden">
     <input id="typeBox" type="text" placeholder="Or type a line…" autocomplete="off">
     <button id="sendBtn">Send</button>
   </div>
 <script>
 /*
-  v2 (Claude, 2026-12-02) — iPhone playback fix.
-  Root cause: play() ran after an async fetch, outside the tap gesture. iOS rejects it
-  (NotAllowedError); the old catch() silently skipped every part, so nothing was heard.
-  Fixes:
-   1. Both audio elements are UNLOCKED inside the first tap (silent clip played in the gesture),
-      and the same elements are reused for all later playback.
-   2. Replies play from Blob URLs, not large base64 data: URIs.
-   3. If iOS still blocks playback, the orb turns bright green ("tap") and ONE tap plays it.
-      Never a silent skip again.
-   4. Mic is released before speaking (iOS routes audio badly while recognition holds the mic).
-   5. Fail out loud: timeouts / errors are spoken with the phone's built-in voice.
-   6. A short cue sound confirms "I heard you" the moment a turn is sent.
-   7. Stale replies (session ended while thinking) are dropped.
+  v3 (Claude, 2026-12-02) — security rebuild.
+   - NO token in this page. The voice door is the fixed path /mcp/voice on this same origin.
+   - A passphrase is asked once, kept only on this phone (localStorage), and sent with each turn
+     in the request body. The server checks it against a hash and rate-limits wrong guesses.
+   - A wrong passphrase clears the stored one and asks again; repeated wrong ones lock the line.
+  Everything from v2 is kept: audio unlocked inside the tap, Blob playback, the green "tap to hear"
+  fallback, mic released before speaking, spoken errors, the "heard you" cue, stale replies dropped.
 */
 (function(){
   "use strict";
-  var ENDPOINT = "https://alfred-claude-link.onrender.com/mcp/5721cd6b2e50c3a8a43a02dd15a03771afca47587cce3073";
+  var ENDPOINT = location.origin + "/mcp/voice";
+  var KEY_NAME = "alfredVoiceKey";
   var TURN_TIMEOUT_MS = 120000;
-  var body = document.body, statusEl = document.getElementById("status");
+  var body = document.body, statusEl = document.getElementById("status"), hintEl = document.getElementById("hint");
   var ring1 = document.getElementById("ring1"), ring2 = document.getElementById("ring2");
+  var keyRow = document.getElementById("keyRow"), keyBox = document.getElementById("keyBox");
+  var typeRow = document.getElementById("typeRow"), typeBox = document.getElementById("typeBox");
   var session = false;
   var recog = null, recogLive = false;
   var playQueue = [], playing = false, needTap = false, currentUrl = null, partErrors = 0, partsTotal = 0;
   var turnId = 0;
+
+  /* ---------- passphrase storage (phone only) ---------- */
+  var memKey = "";
+  function getKey(){
+    if (memKey) return memKey;
+    try { memKey = localStorage.getItem(KEY_NAME) || ""; } catch(e){}
+    return memKey;
+  }
+  function setKey(k){
+    memKey = k;
+    try { if (k) localStorage.setItem(KEY_NAME, k); else localStorage.removeItem(KEY_NAME); } catch(e){}
+  }
+  function showLocked(msg){
+    session = false;
+    stopRecog(); stopSpeaking();
+    keyRow.classList.remove("hidden");
+    typeRow.classList.add("hidden");
+    setState("locked", msg || "Enter your passphrase to unlock");
+    hintEl.textContent = "Asked once. It stays on this phone only.";
+  }
+  function showUnlocked(){
+    keyRow.classList.add("hidden");
+    typeRow.classList.remove("hidden");
+    hintEl.textContent = "One tap starts a live conversation. Tap again to interrupt or end.";
+    idle();
+  }
+  keyRow.addEventListener("submit", function(e){
+    e.preventDefault();
+    var k = keyBox.value.trim();
+    if (!k) return;
+    keyBox.value = "";
+    keyBox.blur();
+    unlock();
+    setKey(k);
+    showUnlocked();
+    statusEl.textContent = "Unlocked — tap the orb and talk";
+  });
 
   /* ---------- audio elements ---------- */
   function mkAudio(){
@@ -115,11 +158,9 @@
     a.preload = "auto";
     return a;
   }
-  var audio = mkAudio();      // Alfred's voice
-  var cueAudio = mkAudio();   // the "I heard you" cue
-  var unlocked = false;
+  var audio = mkAudio();
+  var cueAudio = mkAudio();
 
-  // Build tiny WAV clips in code (no files, no network): silence for unlocking, a soft tone for the cue.
   function makeWav(freq, ms, vol){
     var sr = 22050, n = Math.round(sr * ms / 1000);
     var buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
@@ -139,18 +180,14 @@
   var CUE_URL = makeWav(880, 120, 0.22);
 
   function setAudioMode(mode){
-    // Safari 16.4+: "playback" keeps speech audible and on the loudspeaker; "auto" lets the mic work.
     try { if (navigator.audioSession) navigator.audioSession.type = mode; } catch(e){}
   }
-
-  // Must be called synchronously inside a tap/click handler.
   function unlock(){
     [audio, cueAudio].forEach(function(a){
       try {
         a.src = SILENT_URL;
         var p = a.play();
-        if (p && p.then) p.then(function(){ unlocked = true; }).catch(function(){});
-        else unlocked = true;
+        if (p && p.catch) p.catch(function(){});
       } catch(e){}
     });
     try {
@@ -161,12 +198,9 @@
       }
     } catch(e){}
   }
-
   function playCue(){
     try { cueAudio.src = CUE_URL; var p = cueAudio.play(); if (p && p.catch) p.catch(function(){}); } catch(e){}
   }
-
-  // Fallback voice for errors: the phone's own speech engine.
   function sayLocal(text, then){
     try {
       if (window.speechSynthesis){
@@ -268,7 +302,6 @@
     var p = audio.play();
     if (p && p.catch) p.catch(function(err){
       if (err && err.name === "NotAllowedError"){
-        // iOS still wants a gesture: keep the audio, ask for one tap. Never skip silently.
         currentUrl = null;
         playQueue.unshift(url);
         playing = false;
@@ -285,7 +318,6 @@
 
   function startSpeaking(parts){
     stopRecog();
-    // Give iOS a moment to release the microphone before playback starts.
     setTimeout(function(){
       try { playQueue = parts.map(b64ToUrl); } catch(e){ playQueue = []; }
       partsTotal = playQueue.length; partErrors = 0;
@@ -305,6 +337,8 @@
 
   /* ---------- the turn ---------- */
   function send(text){
+    var key = getKey();
+    if (!key){ showLocked(); return; }
     var myTurn = ++turnId;
     setState("thinking", "Thinking…");
     playCue();
@@ -313,16 +347,29 @@
     fetch(ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: text }),
+      body: JSON.stringify({ text: text, key: key }),
       signal: ctrl ? ctrl.signal : undefined
     }).then(function(r){
-      if (!r.ok) throw new Error("http " + r.status);
-      return r.json();
-    }).then(function(data){
+      return r.json().catch(function(){ return {}; }).then(function(data){ return { status: r.status, data: data }; });
+    }).then(function(res){
       clearTimeout(timer);
-      if (myTurn !== turnId) return;          // the conversation moved on; drop the stale reply
-      var parts = (data && data.audio_parts && data.audio_parts.length) ? data.audio_parts
-                : (data && data.audio_b64 ? [data.audio_b64] : []);
+      if (myTurn !== turnId) return;
+      if (res.status === 403){
+        setKey("");
+        showLocked("That passphrase didn't match — enter it again");
+        return;
+      }
+      if (res.status === 429){
+        showLocked("Too many wrong passphrases — the line is locked for a while");
+        return;
+      }
+      if (res.status === 503 || res.status === 504){
+        throw { name: res.status === 504 ? "AbortError" : "Busy" };
+      }
+      if (res.status !== 200) throw new Error("http " + res.status);
+      var data = res.data || {};
+      var parts = (data.audio_parts && data.audio_parts.length) ? data.audio_parts
+                : (data.audio_b64 ? [data.audio_b64] : []);
       if (parts.length) startSpeaking(parts);
       else {
         setState("error", "I had no voice for that — say it again.");
@@ -332,41 +379,40 @@
       clearTimeout(timer);
       if (myTurn !== turnId) return;
       var timedOut = err && err.name === "AbortError";
-      setState("error", timedOut ? "That took too long — say it again." : "I lost the connection — say it again.");
-      sayLocal(timedOut ? "That took too long. Say it again." : "I lost the connection. Say that again.",
-               function(){ if (session) startListening(); else idle(); });
+      var busy = err && err.name === "Busy";
+      var msg = timedOut ? "That took too long. Say it again."
+              : busy ? "I'm busy for a moment. Try again shortly."
+              : "I lost the connection. Say that again.";
+      setState("error", msg);
+      sayLocal(msg, function(){ if (session) startListening(); else idle(); });
     });
   }
 
   /* ---------- orb ---------- */
   document.getElementById("orbWrap").addEventListener("click", function(){
-    unlock();                                   // every tap re-arms audio (cheap, and iOS-safe)
+    if (body.getAttribute("data-state") === "locked"){ keyBox.focus(); return; }
+    unlock();
     var s = body.getAttribute("data-state");
-    if (needTap){                               // play the reply that was waiting for a gesture
-      needTap = false;
-      playNext();
-      return;
-    }
-    if (playing || s === "speaking"){           // barge-in
+    if (needTap){ needTap = false; playNext(); return; }
+    if (playing || s === "speaking"){
       stopSpeaking();
       session = true;
       startListening();
       return;
     }
-    if (session){                               // end the conversation
+    if (session){
       session = false;
       turnId++;
       stopRecog(); stopSpeaking();
       idle();
       return;
     }
-    session = true;                             // begin
+    session = true;
     keepAwake();
     startListening();
   });
 
   /* ---------- typing fallback ---------- */
-  var typeBox = document.getElementById("typeBox");
   function sendTyped(){
     var t = typeBox.value.trim();
     if (!t) return;
@@ -377,6 +423,9 @@
   }
   document.getElementById("sendBtn").addEventListener("click", sendTyped);
   typeBox.addEventListener("keydown", function(e){ if (e.key === "Enter") sendTyped(); });
+
+  /* ---------- start ---------- */
+  if (getKey()) showUnlocked(); else showLocked();
 })();
 </script>
 </body>
